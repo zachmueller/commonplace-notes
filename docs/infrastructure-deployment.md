@@ -59,6 +59,7 @@ The wizard presents a configuration form:
 | S3 Prefix | No | Path prefix within the bucket if you want notes stored under a subdirectory |
 | Origin Access Method | Yes | **OAC** (recommended, modern) or **OAI** (legacy, compatible with older setups) |
 | Custom Domain | No | A domain you own (e.g., `notes.example.com`). Requires DNS configuration. |
+| TLS policy | No | New custom-domain sites only. **TLS 1.3 only (post-quantum ready)** by default. See [Viewer TLS policy](#viewer-tls-policy). |
 | Use Route53 | No | Automatically manage DNS records via Route53 (see below) |
 
 #### Route53 Setup (Automatic)
@@ -232,6 +233,37 @@ the pool stack in `us-east-1` (keeping the Google client secret) and applies at
 each reader's next sign-in. The row is disabled until **Upgrade Cognito gate**
 has run on pools that need it, and isn't shown for imported stacks. See
 [Sign-in session length](auth-and-access.md#sign-in-session-length).
+
+### Viewer TLS policy
+
+**Settings → Infrastructure → Viewer TLS policy** sets the oldest TLS version
+and the ciphers that readers' browsers may use on a custom-domain site. Pick a
+policy and click **Apply**. It updates the site stack, and CloudFront rolls the
+change out over a few minutes.
+
+| Option | CloudFront policy | Notes |
+|--------|-------------------|-------|
+| TLS 1.3 only (post-quantum ready) | `TLSv1.3_2025` | Default for new sites. Every connection can use hybrid post-quantum key exchange. Very old browsers and some crawlers or link-preview bots can't connect. |
+| TLS 1.2+ (2025 ciphers) | `TLSv1.2_2025` | Allows TLS 1.2 with a tighter cipher list. |
+| TLS 1.2+ (2021, previous default) | `TLSv1.2_2021` | What sites deployed before this setting use. |
+
+**Post-quantum key exchange.** On every TLS 1.3 connection, CloudFront offers
+hybrid post-quantum key exchange (`X25519MLKEM768`), and current browsers use
+it. TLS 1.2 connections get classical key exchange only. Requiring TLS 1.3
+means nobody connects with only classical protection, which guards your notes
+against traffic recorded now and decrypted later by a quantum computer. To check
+a site, open it in Chrome and look at **DevTools → Security**: the connection
+should list `X25519MLKEM768`.
+
+**Limits.**
+
+- Existing sites never change on their own. A wizard re-run keeps the live
+  site's policy.
+- A site on the default `*.cloudfront.net` certificate can't choose a policy;
+  CloudFront sets it.
+- Imported stacks set `MinimumProtocolVersion` in CDK.
+- The Cognito sign-in pages (`<prefix>.auth.<region>.amazoncognito.com`) are
+  served by AWS under AWS's own TLS policy.
 
 ### Bucket cleanup rule
 

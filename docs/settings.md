@@ -191,11 +191,11 @@ Status badge, deployed stack name/region/domain, origin-access method, and
 actions to **Deploy Infrastructure**, **Import existing deployment**, or (once
 deployed) **Sync settings from stack**, **Manage DNS**, and **Unlink from AWS
 backend**. Rows that depend on the deployment appear once relevant: **Auth
-Lambda@Edge**, **Bucket cleanup rule**, **Password gate**, **Cognito gate**,
+Lambda@Edge**, **Bucket cleanup rule**, **Viewer TLS policy**, **Password gate**, **Cognito gate**,
 **Sign-in session length**, **Google authorized JavaScript origin / redirect
 URI** (copyable), **Sync Google sign-in with site domain**, and the
-**Commenting** rows. The Cognito gate, session length and bucket cleanup rows
-show a live log while they run, which stays visible if the page redraws. See
+**Commenting** rows. The Cognito gate, session length, bucket cleanup and TLS
+policy rows show a live log while they run, which stays visible if the page redraws. See
 [Infrastructure deployment](infrastructure-deployment.md) and
 [Authentication & access](auth-and-access.md).
 

@@ -22,6 +22,7 @@ import {
 	parseNoncurrentDays,
 } from '../../infrastructure/bucketLifecycle';
 import { liveOps } from './liveOps';
+import { DEFAULT_MIN_TLS, VIEWER_TLS_POLICIES, isViewerTlsPolicy } from '../../infrastructure/domainDrift';
 
 type StackEvent = { logicalResourceId: string; status: string };
 type Run = <T>(task: (onEvent: (event: StackEvent) => void) => Promise<T>) => Promise<T>;
@@ -199,6 +200,7 @@ export function infrastructureGroup(ctx: DefinitionContext, profile: PublishingP
 			onClick: () => openAuthLambdaModal(ctx, profile),
 		}),
 		bucketCleanupDefinition(ctx, profile, ref, deployed),
+		viewerTlsPolicyDefinition(ctx, profile, ref, deployed),
 		// Password read-gate: offer an in-place upgrade to the S3-asset edge
 		// packaging (escapes the 4096-byte inline cap and Safari ITP cookie
 		// limits). Shown only for password-gated sites.
@@ -566,6 +568,70 @@ function sessionLengthDefinition(ctx: DefinitionContext, profile: PublishingProf
 			} catch (err: unknown) {
 				Logger.error('Error changing the sign-in session length:', err);
 				new Notice(`Session length change failed: ${errorMessage(err)}`);
+			}
+		},
+	});
+}
+
+/**
+ * "Viewer TLS policy": the distribution's minimum TLS version and ciphers.
+ * Only CloudFront distributions with a custom certificate can choose one, and
+ * only TLS 1.3 connections get post-quantum key exchange. Existing sites keep
+ * their policy until the author applies one here. Imported stacks: CDK.
+ */
+function viewerTlsPolicyDefinition(ctx: DefinitionContext, profile: PublishingProfile, ref: string, deployed: () => boolean): SettingDefinition {
+	const { plugin } = ctx;
+	const state = () => profile.infrastructureState;
+	const blocker = (): string | null => {
+		if (state()?.imported) return 'Imported stacks are managed outside the plugin; set MinimumProtocolVersion in CDK.';
+		if (!state()?.certificateArn) return 'This site uses CloudFront\'s default certificate, whose TLS policy CloudFront sets. Add a custom domain to choose one.';
+		return null;
+	};
+	const current = () => state()?.minimumProtocolVersion;
+	const describePolicy = (value: string) => VIEWER_TLS_POLICIES.find(p => p.value === value);
+	let choice = '';
+	return liveOpRow({
+		name: 'Viewer TLS policy',
+		desc: 'The minimum TLS version and ciphers readers\' browsers can use.',
+		aliases: ['TLS', 'HTTPS', 'security policy', 'post-quantum', 'ML-KEM', 'cipher'],
+		visible: deployed,
+		opKey: () => `${ref}:viewer-tls`,
+		describe: setting => {
+			const why = blocker();
+			if (why) {
+				setting.setDesc(why);
+				return;
+			}
+			const value = current();
+			const known = value ? describePolicy(value) : undefined;
+			const now = value
+				? `Currently ${known?.label ?? value}.`
+				: `Currently ${describePolicy(DEFAULT_MIN_TLS)?.label ?? DEFAULT_MIN_TLS}, unless it was changed outside the plugin.`;
+			setting.setDesc(`${now} ${describePolicy(value || DEFAULT_MIN_TLS)?.detail ?? ''}`.trim());
+		},
+		extra: setting => {
+			const value = current();
+			choice = isViewerTlsPolicy(value) ? value : DEFAULT_MIN_TLS;
+			setting.addDropdown(dd => {
+				for (const p of VIEWER_TLS_POLICIES) dd.addOption(p.value, p.label);
+				dd.setValue(choice)
+					.setDisabled(!!blocker())
+					.onChange(v => { choice = v; });
+			});
+		},
+		label: () => 'Apply',
+		busyLabel: 'Applying...',
+		disabled: () => !!blocker(),
+		onClick: async run => {
+			const target = choice;
+			if (!isViewerTlsPolicy(target)) return;
+			try {
+				await run(onEvent => plugin.cloudFormationManager.updateViewerTlsPolicy(profile, target, onEvent));
+				new Notice(`Viewer TLS policy set to ${describePolicy(target)?.label ?? target}. CloudFront takes a few minutes to roll it out.`);
+				ctx.refresh();
+			} catch (err: unknown) {
+				Logger.error('Error changing the viewer TLS policy:', err);
+				new Notice(`TLS policy change failed: ${errorMessage(err)}`);
 			}
 		},
 	});

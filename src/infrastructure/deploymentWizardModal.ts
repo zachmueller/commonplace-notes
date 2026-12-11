@@ -15,6 +15,7 @@ import { pushSiteAssetsToS3, createCloudFrontInvalidation, hasRestrictedObjects 
 import { edgeEnforcesGroups } from '../utils/access';
 import { Logger, errorMessage } from '../utils/logging';
 import { cognitoHostedUiDomain, googleOAuthUrls } from './cognitoUrls';
+import { NEW_SITE_MIN_TLS, VIEWER_TLS_POLICIES } from './domainDrift';
 import {
 	DEFAULT_PASSWORD_SESSION_DAYS,
 	MAX_PASSWORD_SESSION_DAYS,
@@ -61,12 +62,15 @@ export class DeploymentWizardModal extends Modal {
 	/** The site stack's NoncurrentVersionDays after the deploy (undefined: predates it). */
 	private bucketLifecycleDays: number | undefined;
 	private aborted = false;
+	/** Whether the profile had a site stack when the wizard opened (a re-run, not a new site). */
+	private readonly siteExisted: boolean;
 
 	constructor(app: App, plugin: CommonplaceNotesPlugin, cfManager: CloudFormationManager, profile: PublishingProfile) {
 		super(app);
 		this.plugin = plugin;
 		this.cfManager = cfManager;
 		this.profile = profile;
+		this.siteExisted = !!profile.infrastructureState?.fullStackName;
 
 		const auth = profile.cognitoAuth;
 		this.config = {
@@ -195,7 +199,29 @@ export class DeploymentWizardModal extends Modal {
 			.addText(text => text
 				.setValue(this.config.customDomain || '')
 				.setPlaceholder('notes.example.com')
-				.onChange(v => { this.config.customDomain = v; }));
+				.onChange(v => {
+					const hadDomain = !!this.config.customDomain;
+					this.config.customDomain = v;
+					// Show or hide the TLS policy choice, which needs a custom domain.
+					if (hadDomain !== !!v && this.isNewSite()) this.renderStep();
+				}));
+
+		// A new site's viewer TLS policy. Existing sites change it in Settings →
+		// Infrastructure, so a wizard re-run never touches a live site's policy.
+		if (this.config.customDomain && this.isNewSite()) {
+			const policy = this.config.minimumProtocolVersion || NEW_SITE_MIN_TLS;
+			const detail = (value: string) => VIEWER_TLS_POLICIES.find(p => p.value === value)?.detail ?? '';
+			const tls = new Setting(container)
+				.setName('TLS policy')
+				.setDesc(detail(policy))
+				.addDropdown(dd => {
+					for (const p of VIEWER_TLS_POLICIES) dd.addOption(p.value, p.label);
+					dd.setValue(policy).onChange(v => {
+						this.config.minimumProtocolVersion = v;
+						tls.setDesc(detail(v));
+					});
+				});
+		}
 
 		new Setting(container)
 			.setName('Use Route53')
@@ -1728,6 +1754,10 @@ export class DeploymentWizardModal extends Modal {
 			comment: this.buildCommentState(),
 			chat: this.buildChatState(),
 			bucketLifecycleDays: this.bucketLifecycleDays ?? profile.infrastructureState?.bucketLifecycleDays,
+			// A new site got the wizard's policy; a re-run never changes it.
+			minimumProtocolVersion: this.siteExisted
+				? profile.infrastructureState?.minimumProtocolVersion
+				: (this.certArn ? (this.config.minimumProtocolVersion || NEW_SITE_MIN_TLS) : undefined),
 		};
 
 		// Persist read-gate intent (mode, plus the password verifier and session
@@ -1852,6 +1882,10 @@ export class DeploymentWizardModal extends Modal {
 	private refreshSettingsTab(): void {
 		// Rebuild the declarative tab and redraw whichever page is open.
 		this.plugin.settingTab.refresh();
+	}
+
+	private isNewSite(): boolean {
+		return !this.siteExisted;
 	}
 
 	private get activeProfile(): PublishingProfile {

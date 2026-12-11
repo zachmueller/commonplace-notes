@@ -24,7 +24,7 @@ const drift: any =
 	(driftModule as any).reconcileLiveDomain !== undefined
 		? driftModule
 		: (driftModule as any).default;
-const { reconcileLiveDomain, renderedAliases, hostOf, DEFAULT_MIN_TLS } = drift;
+const { reconcileLiveDomain, renderedAliases, hostOf, DEFAULT_MIN_TLS, NEW_SITE_MIN_TLS, VIEWER_TLS_POLICIES, isViewerTlsPolicy } = drift;
 
 const CERT = 'arn:aws:acm:us-east-1:111122223333:certificate/abc';
 const OTHER_CERT = 'arn:aws:acm:us-east-1:111122223333:certificate/def';
@@ -102,6 +102,33 @@ function main() {
 			{ aliases: [] },
 			{}),
 		{ kind: 'adopt', params: { CustomDomain: '', AdditionalAliases: '', CertificateArn: '', MinimumProtocolVersion: DEFAULT_MIN_TLS }, dropped: ['notes.example.com'] });
+
+	// --- Deliberate TLS policy changes (Settings → Viewer TLS policy) ---
+	check('TLS-only change on an in-sync stack applies as-is',
+		reconcileLiveDomain(
+			{ CustomDomain: 'notes.example.com', CertificateArn: CERT, MinimumProtocolVersion: 'TLSv1.2_2021' },
+			{ aliases: ['notes.example.com'], acmCertificateArn: CERT, minimumProtocolVersion: 'TLSv1.2_2021' },
+			{ MinimumProtocolVersion: 'TLSv1.3_2025' }).kind, 'in-sync');
+	check('TLS-only change when only the TLS policy drifted: the new value wins',
+		reconcileLiveDomain(
+			{ CustomDomain: 'notes.example.com', CertificateArn: CERT },
+			{ aliases: ['notes.example.com'], acmCertificateArn: CERT, minimumProtocolVersion: 'TLSv1.2_2019' },
+			{ MinimumProtocolVersion: 'TLSv1.3_2025' }).kind, 'in-sync');
+	check('TLS change while the domains drifted by hand is refused',
+		reconcileLiveDomain(
+			{ CustomDomain: 'notes.example.com', CertificateArn: CERT },
+			{ aliases: ['notes.example.com', 'www.example.com'], acmCertificateArn: CERT, minimumProtocolVersion: DEFAULT_MIN_TLS },
+			{ MinimumProtocolVersion: 'TLSv1.3_2025' }).kind, 'conflict');
+	check('a stack predating the parameter is still read as the legacy default',
+		reconcileLiveDomain(
+			{ CustomDomain: 'notes.example.com', CertificateArn: CERT },
+			{ aliases: ['notes.example.com'], acmCertificateArn: CERT, minimumProtocolVersion: 'TLSv1.2_2021' },
+			{}).kind, 'in-sync');
+	check('legacy default stays TLSv1.2_2021', DEFAULT_MIN_TLS, 'TLSv1.2_2021');
+	check('new sites default to TLS 1.3 only', NEW_SITE_MIN_TLS, 'TLSv1.3_2025');
+	check('policy list, strictest first', VIEWER_TLS_POLICIES.map((p: any) => p.value), ['TLSv1.3_2025', 'TLSv1.2_2025', 'TLSv1.2_2021']);
+	check('isViewerTlsPolicy accepts listed policies only',
+		[isViewerTlsPolicy('TLSv1.3_2025'), isViewerTlsPolicy('TLSv1.2_2019'), isViewerTlsPolicy(undefined)], [true, false, false]);
 
 	// --- Refusals ---
 	const changing = reconcileLiveDomain(

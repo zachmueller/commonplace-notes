@@ -195,6 +195,12 @@ export interface InfrastructureState {
 	 * cleanup rule. See bucketLifecycle.ts.
 	 */
 	bucketLifecycleDays?: number;
+	/**
+	 * Viewer TLS security policy the site stack was deployed or last updated
+	 * with through the plugin. Absent: deployed before the plugin tracked it,
+	 * so TLSv1.2_2021 unless it was changed outside the plugin.
+	 */
+	minimumProtocolVersion?: string;
 }
 
 export interface DeploymentConfig {
@@ -208,6 +214,8 @@ export interface DeploymentConfig {
 	s3Prefix: string;
 	customDomain: string;
 	certificateArn?: string;
+	/** Viewer TLS policy for a NEW site with a custom certificate (default NEW_SITE_MIN_TLS). */
+	minimumProtocolVersion?: string;
 	useRoute53: boolean;
 	hostedZoneId: string;
 	hostedZoneName: string;

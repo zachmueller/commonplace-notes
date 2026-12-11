@@ -14,8 +14,42 @@
  * Pure functions: no AWS SDK or Obsidian imports.
  */
 
-/** The template's TLS policy when the stack doesn't set one. */
+/**
+ * The template's TLS policy when the stack doesn't set one, and what a stack
+ * deployed before the parameter has. Deliberately NOT the new-site default:
+ * changing it would tighten existing sites on an unrelated update.
+ */
 export const DEFAULT_MIN_TLS = 'TLSv1.2_2021';
+
+/**
+ * The viewer TLS policy new custom-domain sites get. TLS 1.3 only, so every
+ * connection can use CloudFront's hybrid post-quantum key exchange
+ * (X25519MLKEM768); TLS 1.2 connections only get classical key exchange.
+ */
+export const NEW_SITE_MIN_TLS = 'TLSv1.3_2025';
+
+/** The CloudFront viewer security policies the plugin offers, strictest first. */
+export const VIEWER_TLS_POLICIES: ReadonlyArray<{ value: string; label: string; detail: string }> = [
+	{
+		value: 'TLSv1.3_2025',
+		label: 'TLS 1.3 only (post-quantum ready)',
+		detail: 'Every connection uses TLS 1.3, which can use post-quantum key exchange. Very old browsers and some crawlers can\'t connect.',
+	},
+	{
+		value: 'TLSv1.2_2025',
+		label: 'TLS 1.2+ (2025 ciphers)',
+		detail: 'Allows TLS 1.2 with a tighter cipher list. TLS 1.2 connections use classical key exchange only.',
+	},
+	{
+		value: 'TLSv1.2_2021',
+		label: 'TLS 1.2+ (2021, previous default)',
+		detail: 'Allows TLS 1.2 with the broader 2021 cipher list. TLS 1.2 connections use classical key exchange only.',
+	},
+];
+
+export function isViewerTlsPolicy(value: unknown): value is string {
+	return typeof value === 'string' && VIEWER_TLS_POLICIES.some((p) => p.value === value);
+}
 
 /** The viewer-facing parts of a live distribution config. */
 export interface LiveDomainConfig {
@@ -99,11 +133,17 @@ export function reconcileLiveDomain(
 	const liveAliases = live.aliases.map((a) => a.toLowerCase());
 
 	// What the deployed parameters render, versus what is really there.
-	const certMatches = current.CertificateArn
+	const domainMatches = sameSet(renderedAliases(current), liveAliases) && (current.CertificateArn
 		? live.acmCertificateArn === current.CertificateArn
-			&& (live.minimumProtocolVersion || DEFAULT_MIN_TLS) === current.MinimumProtocolVersion
-		: !live.acmCertificateArn && !live.iamCertificateId;
-	if (sameSet(renderedAliases(current), liveAliases) && certMatches) {
+		: !live.acmCertificateArn && !live.iamCertificateId);
+	const tlsMatches = !current.CertificateArn
+		|| (live.minimumProtocolVersion || DEFAULT_MIN_TLS) === current.MinimumProtocolVersion;
+	if (domainMatches && tlsMatches) {
+		return { kind: 'in-sync' };
+	}
+	// Only the TLS policy drifted, and this update sets it on purpose: the
+	// update's value wins, and the domains need nothing adopted.
+	if (domainMatches && 'MinimumProtocolVersion' in overrides) {
 		return { kind: 'in-sync' };
 	}
 

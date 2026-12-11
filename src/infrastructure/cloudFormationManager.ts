@@ -47,7 +47,7 @@ import {
 	MAX_SESSION_HOURS,
 	MIN_SESSION_HOURS,
 } from './cognitoParams';
-import { DEFAULT_MIN_TLS, hostOf, reconcileLiveDomain, type LiveDomainConfig } from './domainDrift';
+import { DEFAULT_MIN_TLS, NEW_SITE_MIN_TLS, hostOf, isViewerTlsPolicy, reconcileLiveDomain, type LiveDomainConfig } from './domainDrift';
 import {
 	DEFAULT_NONCURRENT_VERSION_DAYS,
 	deployedNoncurrentDays,
@@ -826,6 +826,9 @@ export class CloudFormationManager {
 			{ ParameterKey: 'CommentBucketDomainName', ParameterValue: config.commentBucketDomainName || '' },
 			{ ParameterKey: 'CommentApiDomainName', ParameterValue: config.commentApiDomainName || '' },
 			{ ParameterKey: 'ChatFunctionUrlDomainName', ParameterValue: config.chatFunctionUrlDomainName || '' },
+			// A new site gets TLS 1.3 only unless the wizard chose otherwise. Only
+			// applies with a custom certificate; harmless without one.
+			{ ParameterKey: 'MinimumProtocolVersion', ParameterValue: config.minimumProtocolVersion || NEW_SITE_MIN_TLS },
 			// A new site gets the bucket cleanup rule (bucketLifecycle.ts).
 			{ ParameterKey: 'NoncurrentVersionDays', ParameterValue: String(DEFAULT_NONCURRENT_VERSION_DAYS) },
 		];
@@ -1334,6 +1337,60 @@ export class CloudFormationManager {
 		}
 
 		state.bucketLifecycleDays = days;
+		await this.plugin.saveSettings();
+	}
+
+	/**
+	 * Change the site distribution's viewer TLS security policy (the stack's
+	 * MinimumProtocolVersion), inheriting every other parameter. CloudFront only
+	 * applies it with a custom certificate, so a site on the default
+	 * *.cloudfront.net certificate is refused. Never runs on its own: existing
+	 * sites keep their policy until the author applies one here.
+	 */
+	async updateViewerTlsPolicy(
+		profile: PublishingProfile,
+		policy: string,
+		onEvent?: (event: StackEvent) => void,
+	): Promise<void> {
+		const { UpdateStackCommand } = await awsSdk.cloudFormation();
+		if (!isViewerTlsPolicy(policy)) throw new Error(`Unsupported TLS policy ${policy}.`);
+		const state = profile.infrastructureState;
+		if (!state?.fullStackName) throw new Error('This profile has no deployed site stack.');
+		if (state.imported) throw new Error('Imported stacks are managed outside the plugin; set MinimumProtocolVersion in CDK.');
+		if (!state.certificateArn) {
+			throw new Error('This site uses CloudFront\'s default certificate, whose TLS policy CloudFront sets. Add a custom domain to choose one.');
+		}
+
+		const config = this.configForProfile(profile);
+		const stackName = state.fullStackName;
+		const client = await this.getCfClient(config.awsProfile, config.region);
+		const template = config.originAccessMethod === 'oac' ? FULL_STACK_OAC_TEMPLATE : FULL_STACK_OAI_TEMPLATE;
+		const deployedKeys = await this.getDeployedParameterKeys(client, stackName);
+		const guarded = await this.preserveLiveDomain(client, stackName, config.awsProfile, profile.id,
+			{ MinimumProtocolVersion: policy });
+
+		let changed = true;
+		try {
+			await client.send(new UpdateStackCommand({
+				StackName: stackName,
+				TemplateBody: template,
+				Parameters: this.buildFullStackUpdateParameters(guarded, deployedKeys),
+				Capabilities: ['CAPABILITY_IAM'],
+				Tags: [
+					{ Key: 'cpn:managed', Value: 'true' },
+					{ Key: 'cpn:profile', Value: profile.id },
+				],
+			}));
+		} catch (err) {
+			if (!this.isNoUpdatesError(err)) throw err;
+			changed = false;
+		}
+		if (changed) {
+			const status = await this.pollStackUntilComplete(stackName, profile, onEvent || (() => {}), config.region);
+			if (status !== 'UPDATE_COMPLETE') throw new Error(`Site stack update ended with status ${status}`);
+		}
+
+		state.minimumProtocolVersion = policy;
 		await this.plugin.saveSettings();
 	}
 
