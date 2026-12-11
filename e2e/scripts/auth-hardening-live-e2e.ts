@@ -653,6 +653,8 @@ async function live(ctx: TestContext): Promise<void> {
 	const secret = await page.evaluate((id) => (window as any).app.secretStorage.getSecret(id), state.secretId);
 	step('Upgrade: session secret is in SecretStorage, not data.json', /^[0-9a-f]{64}$/.test(secret ?? '') && !fs.readFileSync(DATA_JSON, 'utf8').includes(secret),
 		state.secretId);
+	const queued = (saved1?.pendingEdgeCleanup ?? []).map((e: any) => e.functionName);
+	step('Upgrade: the old edge fn is queued for deletion', queued.includes(fnName(oldEdgeArn)), JSON.stringify(queued));
 	const newEdgeArn: string = saved1?.infrastructureState?.authLambdaEdgeArn ?? '';
 	step('Upgrade: distribution re-pointed at the new edge version', viewerRequestArn(site.distributionId) === newEdgeArn && newEdgeArn !== oldEdgeArn, newEdgeArn);
 	const src1 = await deployedSource(newEdgeArn.split(':').slice(0, 7).join(':'));
@@ -690,6 +692,8 @@ async function live(ctx: TestContext): Promise<void> {
 	const up2 = await upgradePasswordGateViaUi(ctx, '');
 	step('Second upgrade (blank) succeeded', up2.closed && !up2.notes.some((n) => n.includes('Upgrade failed')), JSON.stringify(up2.notes));
 	waitDistribution(site.distributionId);
+	const queued2 = ((await readSiteProfile(ctx))?.pendingEdgeCleanup ?? []).map((e: any) => e.functionName);
+	step('Second upgrade: the replaced edge fn is queued too', queued2.includes(fnName(newEdgeArn)) && queued2.length === 2, JSON.stringify(queued2));
 	const keep = await get(`${base}/notes/probe.json`, { cookie: session1 });
 	step('Redeploy with the same password keeps reader sessions', keep.status === 200, String(keep.status));
 	const up3 = await upgradePasswordGateViaUi(ctx, NEW_SITE_PASSWORD);

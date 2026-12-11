@@ -49,6 +49,7 @@
 		"test:site-assets": "npx tsx e2e/scripts/test-site-assets.ts",
 		"test:publish-site-assets": "npx tsx e2e/scripts/test-publish-site-assets.ts",
 		"test:password-edge": "npx tsx e2e/scripts/test-password-edge.ts",
+		"test:password-gate-rebuild": "npx tsx e2e/scripts/test-password-gate-rebuild.ts",
 		"test:auth-edge": "npx tsx e2e/scripts/test-auth-edge.ts",
 		"test:auth-callback": "npx tsx e2e/scripts/test-auth-callback.ts",
 		"test:jwt-verify": "npx tsx e2e/scripts/test-jwt-verify.ts",

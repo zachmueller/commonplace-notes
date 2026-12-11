@@ -306,8 +306,9 @@ A sub-page.
   stacks (buckets retained unless you tick **Also delete S3 data**).
 - **Force-clean leftover infrastructure** — appears after a failed/interrupted
   teardown to finish removing leftover stacks.
-- **Clean up orphaned edge resources** — appears while a force-clean's orphaned
-  Lambda@Edge resources are waiting for CloudFront to release them.
+- **Clean up orphaned edge resources** — appears while Lambda@Edge resources
+  left by a force-clean or a password gate upgrade are waiting for CloudFront to
+  release them. The plugin also retries this each time it loads.
 - **Delete profile** — click twice to confirm; the last remaining profile can't
   be deleted.
 

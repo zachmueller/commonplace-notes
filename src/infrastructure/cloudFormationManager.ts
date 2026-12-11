@@ -802,6 +802,40 @@ export class CloudFormationManager {
 		return stackName;
 	}
 
+	/**
+	 * Rebuild the password read-gate stack (cpn-password-<variant>) on the
+	 * current edge packaging: delete it, then create it afresh. It owns only the
+	 * edge fn, its role and version, so there's no state to lose.
+	 *
+	 * The site's distribution still uses the old edge fn version, so CloudFront
+	 * holds its replicas and the plain delete fails; forceDeleteStack then
+	 * orphans the function and role to finish the delete. Those are parked in
+	 * `profile.pendingEdgeCleanup` (saved before anything else can fail), which
+	 * deletes them once CloudFront releases the replicas, after the caller has
+	 * re-pointed the site at the new version. Returns the new stack and version.
+	 */
+	async recreatePasswordAuthStack(
+		config: DeploymentConfig,
+		profile: PublishingProfile,
+		onEvent?: (event: StackEvent) => void,
+	): Promise<{ stackName: string; edgeFunctionVersionArn: string; orphaned: number }> {
+		const existing = this.getStackName(config.variantName, 'password');
+		const { orphaned } = await this.forceDeleteStack(existing, profile, 'us-east-1', onEvent);
+		if (orphaned.length > 0) {
+			profile.pendingEdgeCleanup = [...(profile.pendingEdgeCleanup || []), ...orphaned];
+			await this.plugin.saveSettings();
+		}
+
+		const stackName = await this.deployPasswordAuthStack(config, profile, onEvent);
+		const status = await this.pollStackUntilComplete(stackName, profile, onEvent || (() => {}), 'us-east-1');
+		if (status !== 'CREATE_COMPLETE') {
+			throw new Error(`Password stack recreation ended with status: ${status}`);
+		}
+		const { edgeFunctionVersionArn } = await this.getPasswordAuthOutputs(stackName, profile);
+		if (!edgeFunctionVersionArn) throw new Error('The recreated password stack did not report a version ARN.');
+		return { stackName, edgeFunctionVersionArn, orphaned: orphaned.length };
+	}
+
 	async getPasswordAuthOutputs(stackName: string, profile: PublishingProfile): Promise<{ edgeFunctionVersionArn: string }> {
 		const { DescribeStacksCommand } = await awsSdk.cloudFormation();
 		const client = await this.getCloudFormationClientForProfile(profile, 'us-east-1');

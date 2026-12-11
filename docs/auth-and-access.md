@@ -124,6 +124,10 @@ Upgrade**:
 - Old function versions and old packages in the `cpn-bootstrap` bucket still
   contain the old hash. To retire it completely, enter a new password while
   upgrading.
+- Each upgrade replaces the gate's Lambda@Edge function. CloudFront keeps
+  copies of the old one for up to a few hours, so it's queued and deleted once
+  CloudFront releases it. The plugin retries each time it loads, and **Danger
+  Zone → Clean up orphaned edge resources** retries on demand.
 
 Sites imported from CloudFormation have no stored hash, so the upgrade asks for
 the password.

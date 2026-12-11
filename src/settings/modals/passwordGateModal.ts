@@ -143,16 +143,10 @@ export function openUpgradePasswordGateModal(ctx: DefinitionContext, profile: Pu
 
 						// Delete-and-recreate the password stack so the template-shape
 						// change (PasswordHash/Realm params -> AssetsBucket/AssetsKey)
-						// is unambiguous. The stack owns no stateful data.
-						const pwStackName = cfm.getStackName(variantName, 'password');
-						await cfm.forceDeleteStack(pwStackName, profile, 'us-east-1', onEvent);
-
-						const recreated = await cfm.deployPasswordAuthStack(config, profile, onEvent);
-						const pwStatus = await cfm.pollStackUntilComplete(recreated, profile, onEvent, 'us-east-1');
-						if (pwStatus !== 'CREATE_COMPLETE') {
-							throw new Error(`Password stack recreation ended with status: ${pwStatus}`);
-						}
-						const { edgeFunctionVersionArn } = await cfm.getPasswordAuthOutputs(recreated, profile);
+						// is unambiguous. The old edge fn it orphans is queued for
+						// deletion once CloudFront releases its replicas.
+						const { stackName: recreated, edgeFunctionVersionArn } =
+							await cfm.recreatePasswordAuthStack(config, profile, onEvent);
 
 						// Pre-deploy hooks (succeed-with-warning; never blocks).
 						await plugin.deployHookManager.runDeployHooks('pre', { profile, outputs: null });
