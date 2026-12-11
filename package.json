@@ -1,6 +1,6 @@
 {
 	"name": "commonplace-notes-publisher",
-	"version": "0.8.2",
+	"version": "0.8.3",
 	"description": "tbd",
 	"main": "main.js",
 	"scripts": {
