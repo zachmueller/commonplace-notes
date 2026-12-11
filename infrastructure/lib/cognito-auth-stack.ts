@@ -1,6 +1,5 @@
 import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
-import { readInlineLambda } from './inline-code';
 
 /**
  * Built-in Cognito + Google identity sub-stack.
@@ -22,8 +21,8 @@ import { readInlineLambda } from './inline-code';
  *
  * All resources are L1 (`Cfn*`) constructs so `bin/synth.ts` can serialize the
  * stack to a self-contained JSON TemplateBody with no asset staging. The OAuth
- * callback Lambda is still inlined (`ZipFile`, 4096-byte cap enforced by
- * readInlineLambda); the trigger is an S3 asset.
+ * sign-in/callback Lambda and the trigger are S3 assets in the bootstrap
+ * bucket, staged by the plugin before every deploy that sends this template.
  */
 export class CognitoAuthStack extends cdk.Stack {
 	constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -65,8 +64,17 @@ export class CognitoAuthStack extends cdk.Stack {
 			type: 'String',
 			default: '',
 			description:
-				'Per-account bootstrap bucket (us-east-1). Holds the pre-token trigger code ' +
-				'and the access-group membership file. Empty disables access groups.',
+				'Per-account bootstrap bucket (us-east-1). Holds the sign-in/callback and ' +
+				'pre-token trigger code and the access-group membership file. Required.',
+		});
+
+		// The sign-in/callback Lambda (auth-callback.js) outgrew the 4 KB inline
+		// cap when it gained PKCE, so it is an S3 asset in AssetsBucket. Required:
+		// the plugin stages it before every deploy that sends this template.
+		const callbackAssetsKey = new cdk.CfnParameter(this, 'CallbackAssetsKey', {
+			type: 'String',
+			default: '',
+			description: 'S3 key of the sign-in/callback Lambda code zip in AssetsBucket',
 		});
 
 		const triggerAssetsKey = new cdk.CfnParameter(this, 'TriggerAssetsKey', {
@@ -255,7 +263,10 @@ export class CognitoAuthStack extends cdk.Stack {
 			handler: 'index.handler',
 			role: callbackRole.attrArn,
 			timeout: 10,
-			code: { zipFile: readInlineLambda('auth-callback.js') },
+			code: {
+				s3Bucket: assetsBucket.valueAsString,
+				s3Key: callbackAssetsKey.valueAsString,
+			},
 			environment: {
 				variables: {
 					COGNITO_DOMAIN: hostedUiDomain,
@@ -287,6 +298,14 @@ export class CognitoAuthStack extends cdk.Stack {
 			target: cdk.Fn.join('', ['integrations/', integration.ref]),
 		});
 
+		// Sign-in start: mints the PKCE verifier + state cookie, then redirects to
+		// the Hosted UI. Same function as the callback (it routes on the path).
+		new cdk.aws_apigatewayv2.CfnRoute(this, 'LoginRoute', {
+			apiId: httpApi.ref,
+			routeKey: 'GET /auth/login',
+			target: cdk.Fn.join('', ['integrations/', integration.ref]),
+		});
+
 		new cdk.aws_apigatewayv2.CfnStage(this, 'CallbackStage', {
 			apiId: httpApi.ref,
 			stageName: '$default',
@@ -299,7 +318,7 @@ export class CognitoAuthStack extends cdk.Stack {
 			functionName: callbackFn.ref,
 			principal: 'apigateway.amazonaws.com',
 			sourceArn: cdk.Fn.sub(
-				'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*/*/auth/callback',
+				'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*/*/auth/*',
 				{ ApiId: httpApi.ref },
 			),
 		});
@@ -360,6 +379,12 @@ export class CognitoAuthStack extends cdk.Stack {
 		new cdk.CfnOutput(this, 'CallbackApiDomain', {
 			value: callbackApiDomain,
 			description: 'API Gateway host for the /auth/* CloudFront origin',
+		});
+		// Present only on pools with the PKCE sign-in route. The plugin points the
+		// edge fn and the site's sign-in links here only when it sees this output.
+		new cdk.CfnOutput(this, 'LoginPath', {
+			value: '/auth/login',
+			description: 'Site-relative path that starts a PKCE sign-in',
 		});
 		// Reference the domain resource so it is not pruned and deploys with the pool.
 		new cdk.CfnOutput(this, 'UserPoolDomainName', {

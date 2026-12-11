@@ -47,6 +47,28 @@ The `googleClientId` and `authDomainPrefix` are persisted as author intent; the
 **Google client secret is never stored** — it's captured transiently and passed
 as a NoEcho CloudFormation parameter at deploy time (re-enter it on each deploy).
 
+### How sign-in is protected
+
+Every sign-in starts at the site's own `/auth/login`. It sets a short-lived,
+HttpOnly cookie holding a random `state` value and a PKCE code verifier, then
+sends the reader to Google. The callback exchanges the returned code only when
+its `state` matches that cookie, and only with the verifier. A sign-in someone
+else started can't be finished in your reader's browser, and a stolen code is
+useless without the verifier.
+
+The edge function and the comment authorizer check every session token:
+
+- It must be RS256 and signed by a 2048-bit or larger RSA key from your pool.
+- Issuer, audience, token type and expiry must match.
+- Start and issue times can't be in the future.
+- A token naming an unknown key makes them fetch your pool's key set again at
+  most once a minute.
+
+Sites deployed before this pick it up with **Settings → Infrastructure →
+Cognito gate → Redeploy**, followed by **Publish all notes**. Until then they
+keep working: an old sign-in link is restarted through `/auth/login`, so its
+code is never exchanged.
+
 ### Sign-in session length
 
 A sign-in lasts one **session length**: the lifetime of the Cognito ID token,

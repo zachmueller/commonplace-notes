@@ -19,9 +19,12 @@
  *        persisted value otherwise, and `sessionHours` persisted afterwards;
  *      - updateCognitoCallbackUrl: SessionHours omitted for a pool that lacks
  *        it, UsePreviousValue for one that has it;
- *      - updateCognitoSessionLength: the new value, everything else
- *        UsePreviousValue, persisted; refused for a legacy inline-edge pool,
- *        an imported stack, and out-of-range hours.
+ *      - updateCognitoSessionLength: the new value and freshly staged Lambda
+ *        assets, everything else UsePreviousValue, persisted; refused for a
+ *        legacy inline-edge pool, an imported stack, and out-of-range hours.
+ *   4. The sign-in/callback Lambda is an S3 asset with no inline fallback, so
+ *      every path that sends the current template must carry its artifact
+ *      (MissingCallbackAssetError before any AWS call otherwise).
  *
  * No AWS calls: the fake client is installed in the manager's client cache.
  *
@@ -115,8 +118,10 @@ function makeManager(stack: FakeStack, profile: any): { cfm: any; cf: FakeCf; sa
 	cfm.cfClients.set(`${AWS_PROFILE}:us-east-1`, cf);
 	// upgradeCognitoGate's other steps (bootstrap bucket, trigger upload, outputs,
 	// polling) aren't under test here.
-	cfm.prepareCognitoAssets = async (config: any) => { config.assetsBucket = 'bucket'; config.preTokenAssetsKey = 'key'; };
-	cfm.getCognitoAuthOutputs = async () => ({ accessGroupsBucket: 'bucket', accessGroupsKey: 'groups.json' });
+	cfm.prepareCognitoAssets = async (config: any) => {
+		config.assetsBucket = 'bucket'; config.preTokenAssetsKey = 'key'; config.callbackAssetsKey = 'cbkey';
+	};
+	cfm.getCognitoAuthOutputs = async () => ({ accessGroupsBucket: 'bucket', accessGroupsKey: 'groups.json', loginPath: '/auth/login' });
 	cfm.pollStackUntilComplete = async () => 'UPDATE_COMPLETE';
 	return { cfm, cf, saves };
 }
@@ -124,7 +129,9 @@ function makeManager(stack: FakeStack, profile: any): { cfm: any; cf: FakeCf; sa
 const wizardConfig = (extra: Record<string, unknown> = {}) => ({
 	profileId: 'p1', variantName: '', awsProfile: AWS_PROFILE, region: 'us-east-1', s3Prefix: '',
 	customDomain: '', useRoute53: false, hostedZoneId: '', hostedZoneName: '', originAccessMethod: 'oac',
-	googleClientId: 'gid', authDomainPrefix: 'pfx', ...extra,
+	googleClientId: 'gid', authDomainPrefix: 'pfx',
+	// What prepareCognitoAssets stamps on before any pool deploy.
+	assetsBucket: 'bucket', preTokenAssetsKey: 'key', callbackAssetsKey: 'cbkey', ...extra,
 });
 
 async function rejects(fn: () => Promise<unknown>, pattern: RegExp, msg: string): Promise<void> {
@@ -243,10 +250,13 @@ async function main(): Promise<void> {
 		const input = cf.last('UpdateStackCommand');
 		check(typeof input?.TemplateBody === 'string' && input.TemplateBody.includes('SessionHours'), 'apply sends the current template');
 		check(param(input?.Parameters, 'SessionHours')?.ParameterValue === '12', 'apply: SessionHours=12');
-		const others = (input?.Parameters ?? []).filter((p: Param) => p.ParameterKey !== 'SessionHours');
-		check(others.length === OLD_KEYS.length && others.every((p: Param) => p.UsePreviousValue === true),
+		const staged = ['AssetsBucket', 'TriggerAssetsKey', 'CallbackAssetsKey'];
+		check(param(input?.Parameters, 'CallbackAssetsKey')?.ParameterValue === 'cbkey', 'apply: stages the callback artifact');
+		const others = (input?.Parameters ?? []).filter((p: Param) => p.ParameterKey !== 'SessionHours' && !staged.includes(p.ParameterKey));
+		check(others.length === OLD_KEYS.length - 2 && others.every((p: Param) => p.UsePreviousValue === true),
 			`apply: every other deployed key UsePreviousValue, got ${JSON.stringify(others)}`);
 		check(profile.infrastructureState.cognitoAuth.sessionHours === 12, 'apply persists 12');
+		check(profile.infrastructureState.cognitoAuth.loginPath === '/auth/login', 'apply records the PKCE login path');
 		check(saves.length === 1, 'apply saves settings');
 	}
 	{
@@ -267,6 +277,34 @@ async function main(): Promise<void> {
 		for (const bad of [0, 25, 1.5, NaN]) {
 			await rejects(() => cfm.updateCognitoSessionLength(profile, bad), /whole number of hours/, `apply rejects ${bad}`);
 		}
+	}
+
+	// 4. The callback artifact is required wherever the current template goes.
+	{
+		const missing = /sign-in callback code has not been staged/;
+		let threw: unknown;
+		try { params.buildCognitoAuthParameters(wizardConfig({ callbackAssetsKey: undefined }) as any); } catch (e) { threw = e; }
+		check(missing.test(String(threw)), 'create params without the callback artifact throw');
+		threw = undefined;
+		try { params.currentTemplateUpdateParameters({}, new Set(OLD_KEYS), 1); } catch (e) { threw = e; }
+		check(missing.test(String(threw)), 'update params: neither staged nor deployed → throw');
+		const inherited = params.currentTemplateUpdateParameters({}, new Set([...NEW_KEYS, 'CallbackAssetsKey']), 1);
+		check(param(inherited, 'CallbackAssetsKey')?.UsePreviousValue === true, 'update params: deployed artifact inherited');
+		const fresh = params.currentTemplateUpdateParameters({ AssetsBucket: 'b', CallbackAssetsKey: 'k' }, new Set(OLD_KEYS), 1);
+		check(param(fresh, 'CallbackAssetsKey')?.ParameterValue === 'k', 'update params: staged artifact passed');
+
+		const { cfm, cf } = makeManager({ status: 'UPDATE_COMPLETE', keys: OLD_KEYS }, makeProfile({}));
+		await rejects(() => cfm.deployCognitoAuthStack(wizardConfig({ callbackAssetsKey: undefined })), missing, 'deploy without staged assets');
+		check(!cf.last('UpdateStackCommand'), 'deploy without staged assets sends no UpdateStack');
+	}
+	{
+		const profile = makeProfile({});
+		const { cfm, cf } = makeManager({ status: 'UPDATE_COMPLETE', keys: OLD_KEYS }, profile);
+		await cfm.upgradeCognitoGate(profile);
+		const update = cf.sent.filter(s => s.name === 'UpdateStackCommand').map(s => s.input)
+			.find(i => typeof i.TemplateBody === 'string' && i.TemplateBody.includes('CallbackAssetsKey'));
+		check(param(update?.Parameters, 'CallbackAssetsKey')?.ParameterValue === 'cbkey', 'upgrade passes the staged callback artifact');
+		check(profile.infrastructureState.cognitoAuth.loginPath === '/auth/login', 'upgrade records the PKCE login path');
 	}
 
 	if (failures.length === 0) {

@@ -1761,6 +1761,7 @@ export class DeploymentWizardModal extends Modal {
 			accessGroupsKey: this.cognitoOutputs.accessGroupsKey || undefined,
 			edgePublicReads: (this.cognitoEdgeStackName && this.publicAccessGroupsWanted()) || undefined,
 			sessionHours: this.config.sessionHours ?? DEFAULT_SESSION_HOURS,
+			loginPath: this.cognitoOutputs.loginPath || undefined,
 		};
 	}
 

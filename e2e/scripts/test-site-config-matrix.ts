@@ -53,6 +53,7 @@ type ProfileShape = {
 	hostedUiDomain?: string;
 	userPoolClientId?: string;
 	baseUrl?: string;
+	loginPath?: string;
 };
 
 /**
@@ -69,6 +70,7 @@ function makeProfile(shape: ProfileShape): PublishingProfile {
 		hostedUiDomain = HOSTED_UI,
 		userPoolClientId = CLIENT_ID,
 		baseUrl = 'https://d999888.cloudfront.net/',
+		loginPath,
 	} = shape;
 
 	return {
@@ -99,6 +101,7 @@ function makeProfile(shape: ProfileShape): PublishingProfile {
 				issuer: 'https://example/issuer',
 				edgeFunctionVersionArn: 'arn:aws:lambda:us-east-1:1:function:f:1',
 				callbackApiDomain: 'api.example.com',
+				loginPath,
 			},
 		} as any,
 	} as PublishingProfile;
@@ -140,6 +143,12 @@ function testConfigMatrix() {
 	const noBaseUrl = config({ commentIdentity: true, commentingEnabled: true, baseUrl: '' });
 	check('no-baseUrl: still commentsEnabled', noBaseUrl.commentsEnabled === true);
 	check('no-baseUrl: authLoginUrl absent', noBaseUrl.authLoginUrl === undefined, JSON.stringify(noBaseUrl.authLoginUrl));
+
+	// A pool with the PKCE route: sign-in links go through the site's /auth/login.
+	const pkce = config({ commentIdentity: true, commentingEnabled: true, loginPath: '/auth/login' });
+	check('pkce pool: authLoginUrl is /auth/login', pkce.authLoginUrl === '/auth/login', String(pkce.authLoginUrl));
+	const pkceNoBase = config({ commentIdentity: true, commentingEnabled: true, loginPath: '/auth/login', baseUrl: '' });
+	check('pkce pool, no baseUrl: authLoginUrl absent', pkceNoBase.authLoginUrl === undefined, String(pkceNoBase.authLoginUrl));
 
 	const noClientId = config({ commentIdentity: true, commentingEnabled: true, userPoolClientId: '' });
 	check('no-clientId: authLoginUrl absent', noClientId.authLoginUrl === undefined, JSON.stringify(noClientId.authLoginUrl));

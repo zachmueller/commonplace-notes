@@ -94,6 +94,12 @@ export interface CognitoAuthState {
 	 * effectiveSessionHours (cognitoParams.ts).
 	 */
 	sessionHours?: number;
+	/**
+	 * Site-relative path that starts a PKCE sign-in (`/auth/login`), from the
+	 * pool's `LoginPath` output. Absent: the pool predates the route, so sign-in
+	 * links go straight to the Hosted UI (and the callback re-routes them).
+	 */
+	loginPath?: string;
 }
 
 /** Raw outputs read from a deployed Cognito auth stack (plus its edge stack). */
@@ -109,6 +115,8 @@ export interface CognitoAuthOutputs {
 	/** Empty when the pool was deployed without the access-groups trigger. */
 	accessGroupsBucket: string;
 	accessGroupsKey: string;
+	/** `/auth/login` on pools with the PKCE sign-in route; empty on older pools. */
+	loginPath: string;
 }
 
 /** Deployment bookkeeping for the self-hosted comment stack. */
@@ -226,6 +234,8 @@ export interface DeploymentConfig {
 	assetsBucket?: string;
 	/** Bootstrap-bucket key of the pre-token-generation trigger code zip. */
 	preTokenAssetsKey?: string;
+	/** Bootstrap-bucket key of the sign-in/callback Lambda code zip. */
+	callbackAssetsKey?: string;
 	/** Regional domain of the comment S3 bucket for the /comments/* origin (from the comment stack). */
 	commentBucketDomainName?: string;
 	/** API Gateway host for the /api/comments write origin (from the comment stack). */

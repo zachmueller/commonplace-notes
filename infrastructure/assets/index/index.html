@@ -3299,10 +3299,13 @@ ${closeButton}
 		function hostedUiLoginUrl() {
 			const cfg = cpnConfig();
 			if (!cfg.authLoginUrl) return null;
-			// Return to the current full URL after sign-in.
-			const state = encodeURIComponent(window.location.pathname + window.location.search + window.location.hash);
+			// Return to the current full URL after sign-in. A site-relative
+			// `/auth/login` (PKCE sign-in) takes it as `return`; the older direct
+			// Hosted UI URL carries it in `state`.
+			const back = encodeURIComponent(window.location.pathname + window.location.search + window.location.hash);
 			const sep = cfg.authLoginUrl.indexOf('?') > -1 ? '&' : '?';
-			return `${cfg.authLoginUrl}${sep}state=${state}`;
+			const param = cfg.authLoginUrl.charAt(0) === '/' ? 'return' : 'state';
+			return `${cfg.authLoginUrl}${sep}${param}=${back}`;
 		}
 
 		// --- Rendering -------------------------------------------------------

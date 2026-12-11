@@ -13,6 +13,7 @@ import {
 	COGNITO_AUTH_TEMPLATE,
 	COGNITO_EDGE_TEMPLATE,
 	AUTH_EDGE_BODY,
+	AUTH_CALLBACK_BODY,
 	PRE_TOKEN_GROUPS_BODY,
 	COMMENT_STACK_TEMPLATE,
 	CHAT_STACK_TEMPLATE,
@@ -125,6 +126,10 @@ export function mapSiteOutputs(o: Record<string, string>): StackOutputs {
 	};
 }
 
+/** The pool outputs the Cognito edge fn bakes into its CFG. */
+type CognitoEdgePool = Pick<CognitoAuthOutputs, 'hostedUiDomain' | 'userPoolClientId' | 'userPoolId'>
+	& Partial<Pick<CognitoAuthOutputs, 'loginPath'>>;
+
 /** Map a Cognito auth stack's outputs into CognitoAuthOutputs. */
 export function mapCognitoOutputs(o: Record<string, string>): CognitoAuthOutputs {
 	return {
@@ -137,6 +142,7 @@ export function mapCognitoOutputs(o: Record<string, string>): CognitoAuthOutputs
 		callbackApiDomain: o['CallbackApiDomain'] || '',
 		accessGroupsBucket: o['AccessGroupsBucket'] || '',
 		accessGroupsKey: o['AccessGroupsKey'] || '',
+		loginPath: o['LoginPath'] || '',
 	};
 }
 
@@ -444,6 +450,7 @@ export class CloudFormationManager {
 			AuthDomainPrefix: config.authDomainPrefix || '',
 			AssetsBucket: config.assetsBucket || '',
 			TriggerAssetsKey: config.preTokenAssetsKey || '',
+			CallbackAssetsKey: config.callbackAssetsKey || '',
 		};
 		if (config.googleClientSecret) updateOverrides.GoogleClientSecret = config.googleClientSecret;
 		const deployedKeys = await this.getDeployedParameterKeys(client, stackName);
@@ -625,7 +632,7 @@ export class CloudFormationManager {
 	async packageCognitoEdge(
 		profile: PublishingProfile,
 		bucketName: string,
-		pool: Pick<CognitoAuthOutputs, 'hostedUiDomain' | 'userPoolClientId' | 'userPoolId'>,
+		pool: CognitoEdgePool,
 		opts: { publicReads?: boolean } = {},
 	): Promise<{ bucket: string; key: string; codeSha256: string }> {
 		// Pool ids are `<region>_<id>`; the pool always lives in us-east-1 today,
@@ -637,16 +644,20 @@ export class CloudFormationManager {
 			region,
 			userPoolId: pool.userPoolId,
 			publicReads: !!opts.publicReads,
+			// Only a pool with the PKCE route gets sign-ins sent through it; an
+			// older pool keeps the direct Hosted UI redirect.
+			...(pool.loginPath ? { loginPath: pool.loginPath } : {}),
 		};
 		const cfgLine = `const CFG = ${JSON.stringify(cfg)};\n`;
 		return this.packageLambdaAsset(profile, bucketName, 'lambda/auth-edge', cfgLine + AUTH_EDGE_BODY);
 	}
 
 	/**
-	 * Ensure the bootstrap bucket and upload the pre-token-generation trigger,
-	 * stamping the location onto `config` so the Cognito pool deploy (and its
-	 * phase-2 update) pass AssetsBucket/TriggerAssetsKey. Call before
-	 * deployCognitoAuthStack.
+	 * Ensure the bootstrap bucket and upload the pool's Lambda assets (the
+	 * sign-in/callback handler and the pre-token-generation trigger), stamping
+	 * their locations onto `config` so the Cognito pool deploy (and its phase-2
+	 * update) pass AssetsBucket/CallbackAssetsKey/TriggerAssetsKey. Call before
+	 * anything that sends COGNITO_AUTH_TEMPLATE.
 	 */
 	async prepareCognitoAssets(
 		config: DeploymentConfig,
@@ -655,8 +666,10 @@ export class CloudFormationManager {
 	): Promise<void> {
 		const bucketName = await this.ensureBootstrapStack(config, profile, onEvent);
 		const { key } = await this.packageLambdaAsset(profile, bucketName, 'lambda/pre-token-groups', PRE_TOKEN_GROUPS_BODY);
+		const callback = await this.packageLambdaAsset(profile, bucketName, 'lambda/auth-callback', AUTH_CALLBACK_BODY);
 		config.assetsBucket = bucketName;
 		config.preTokenAssetsKey = key;
+		config.callbackAssetsKey = callback.key;
 	}
 
 	/**
@@ -669,7 +682,7 @@ export class CloudFormationManager {
 	async deployCognitoEdgeStack(
 		config: DeploymentConfig,
 		profile: PublishingProfile,
-		pool: Pick<CognitoAuthOutputs, 'hostedUiDomain' | 'userPoolClientId' | 'userPoolId'>,
+		pool: CognitoEdgePool,
 		onEvent?: (event: StackEvent) => void,
 		opts: { publicReads?: boolean } = {},
 	): Promise<string> {
@@ -1467,6 +1480,7 @@ export class CloudFormationManager {
 			Parameters: currentTemplateUpdateParameters({
 				AssetsBucket: config.assetsBucket || '',
 				TriggerAssetsKey: config.preTokenAssetsKey || '',
+				CallbackAssetsKey: config.callbackAssetsKey || '',
 			}, deployedKeys, sessionHours),
 			Capabilities: ['CAPABILITY_IAM'],
 			Tags: tags,
@@ -1509,6 +1523,7 @@ export class CloudFormationManager {
 			accessGroupsSyncedHash: undefined,
 			edgePublicReads: edgeStackName ? (publicReads || undefined) : cognito.edgePublicReads,
 			sessionHours,
+			loginPath: pool.loginPath || undefined,
 		};
 		if (orphan && (orphan.functionName || orphan.roleName)) {
 			profile.pendingEdgeCleanup = [...(profile.pendingEdgeCleanup || []), orphan];
@@ -1558,13 +1573,21 @@ export class CloudFormationManager {
 			throw new Error('This sign-in pool still holds its old edge function. Run Upgrade Cognito gate first.');
 		}
 
+		// The current template needs the sign-in/callback artifact, which a pool
+		// upgraded before it became an S3 asset doesn't have yet. Stage it (and
+		// the trigger) so the update always carries current code.
+		await this.prepareCognitoAssets(config, profile, onEvent);
 		const deployedKeys = await this.getDeployedParameterKeys(client, poolStack);
 		let changed = true;
 		try {
 			await client.send(new UpdateStackCommand({
 				StackName: poolStack,
 				TemplateBody: COGNITO_AUTH_TEMPLATE,
-				Parameters: currentTemplateUpdateParameters({}, deployedKeys, hours),
+				Parameters: currentTemplateUpdateParameters({
+					AssetsBucket: config.assetsBucket || '',
+					TriggerAssetsKey: config.preTokenAssetsKey || '',
+					CallbackAssetsKey: config.callbackAssetsKey || '',
+				}, deployedKeys, hours),
 				Capabilities: ['CAPABILITY_IAM'],
 				Tags: [
 					{ Key: 'cpn:managed', Value: 'true' },
@@ -1580,7 +1603,8 @@ export class CloudFormationManager {
 			if (status !== 'UPDATE_COMPLETE') throw new Error(`Cognito pool stack update ended with status ${status}`);
 		}
 
-		state.cognitoAuth = { ...cognito, sessionHours: hours };
+		const pool = await this.getCognitoAuthOutputs(poolStack, profile);
+		state.cognitoAuth = { ...cognito, sessionHours: hours, loginPath: pool.loginPath || undefined };
 		await this.plugin.saveSettings();
 	}
 

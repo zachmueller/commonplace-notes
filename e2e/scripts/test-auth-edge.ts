@@ -11,7 +11,8 @@
  *
  * Covers:
  *   - /auth/* passes through unauthenticated
- *   - no/invalid token: navigation -> 302 to the Hosted UI; data fetch -> 401
+ *   - no/invalid token: navigation -> 302 to the Hosted UI (or to
+ *     CFG.loginPath?return=... on a pool with the PKCE route); data fetch -> 401
  *     with x-cpn-auth: required
  *   - /restricted/whoami returns the token's groups (+ email)
  *   - /restricted/<g>/... allowed only when <g> is in cognito:groups; else 403
@@ -100,6 +101,16 @@ async function main() {
 	check(nav.status === '302', `anon navigation -> 302 (got ${nav.status})`);
 	check(String(hdr(nav, 'location')).startsWith(CFG.domain + '/oauth2/authorize'), 'anon navigation redirects to Hosted UI');
 	check(String(hdr(nav, 'location')).includes('state=' + encodeURIComponent('/')), 'redirect carries original uri in state');
+	// A pool with the PKCE route: sign-in goes through the callback API's /auth/login.
+	{
+		const pkce = loadHandler({ ...CFG, loginPath: '/auth/login' });
+		const e = event('/notes/x', undefined, true);
+		e.Records[0].cf.request.querystring = 'a=1';
+		const r = await pkce(e);
+		check(r.status === '302' && hdr(r, 'location') === '/auth/login?return=' + encodeURIComponent('/notes/x?a=1'),
+			`loginPath navigation -> /auth/login?return=... (got ${r.status} ${hdr(r, 'location')})`);
+		check(hdr(r, 'cache-control') === 'no-store', 'loginPath redirect is no-store');
+	}
 	const data = await handler(event('/notes/abc.json'));
 	check(data.status === '401' && hdr(data, 'x-cpn-auth') === 'required', `anon data fetch -> 401 required (got ${data.status} ${hdr(data, 'x-cpn-auth')})`);
 	const badTok = await handler(event('/static/mapping/uid-to-hash.json', 'forged'));

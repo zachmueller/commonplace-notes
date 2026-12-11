@@ -137,12 +137,15 @@ function emitThemeVars(colors: ThemeColors | undefined): Record<string, string> 
 }
 
 /**
- * Cognito Hosted UI authorize URL (Google IdP) with the site's `/auth/callback`
- * as redirect_uri, or undefined when the pool outputs or base URL are missing.
- * The client appends `state` (where to return after sign-in).
+ * Where the site's sign-in links point. On a pool with the PKCE route this is
+ * the site-relative `/auth/login` (the client appends `return=`, where to land
+ * after sign-in). On an older pool it is the Cognito Hosted UI authorize URL
+ * (Google IdP) with the site's `/auth/callback` as redirect_uri (the client
+ * appends `state=`). Undefined when the pool outputs or base URL are missing.
  */
 function buildAuthLoginUrl(profile: PublishingProfile): string | undefined {
 	const auth = profile.infrastructureState?.cognitoAuth;
+	if (auth?.loginPath && auth.hostedUiDomain && profile.baseUrl) return auth.loginPath;
 	if (!auth?.hostedUiDomain || !auth.userPoolClientId || !profile.baseUrl) return undefined;
 	const redirectUri = profile.baseUrl.replace(/\/+$/, '') + '/auth/callback';
 	const params = new URLSearchParams({

@@ -36,8 +36,21 @@ export interface StackParameter {
  */
 export const COGNITO_AUTH_PARAM_KEYS = [
 	'VariantName', 'GoogleClientId', 'GoogleClientSecret', 'CallbackURL', 'AuthDomainPrefix',
-	'AssetsBucket', 'TriggerAssetsKey', 'SessionHours',
+	'AssetsBucket', 'TriggerAssetsKey', 'CallbackAssetsKey', 'SessionHours',
 ] as const;
+
+/**
+ * The current template's sign-in/callback Lambda is an S3 asset with no inline
+ * fallback, so an update that sends it without the artifact would fail midway
+ * (or, worse, leave the pool without a working callback). Thrown before any
+ * AWS call so the caller stages assets first (prepareCognitoAssets).
+ */
+export class MissingCallbackAssetError extends Error {
+	constructor() {
+		super('The sign-in callback code has not been staged. Stage the Cognito assets (prepareCognitoAssets) before sending the pool template.');
+		this.name = 'MissingCallbackAssetError';
+	}
+}
 
 /** Whether `hours` is a whole number of hours Cognito accepts. */
 export function isValidSessionHours(hours: unknown): hours is number {
@@ -63,6 +76,7 @@ export function effectiveSessionHours(cognito: Pick<CognitoAuthState, 'sessionHo
  * {@link effectiveSessionHours} on a re-run.
  */
 export function buildCognitoAuthParameters(config: DeploymentConfig): StackParameter[] {
+	if (!config.assetsBucket || !config.callbackAssetsKey) throw new MissingCallbackAssetError();
 	return [
 		{ ParameterKey: 'VariantName', ParameterValue: config.variantName },
 		{ ParameterKey: 'GoogleClientId', ParameterValue: config.googleClientId || '' },
@@ -71,6 +85,7 @@ export function buildCognitoAuthParameters(config: DeploymentConfig): StackParam
 		{ ParameterKey: 'AuthDomainPrefix', ParameterValue: config.authDomainPrefix || '' },
 		{ ParameterKey: 'AssetsBucket', ParameterValue: config.assetsBucket || '' },
 		{ ParameterKey: 'TriggerAssetsKey', ParameterValue: config.preTokenAssetsKey || '' },
+		{ ParameterKey: 'CallbackAssetsKey', ParameterValue: config.callbackAssetsKey },
 		{ ParameterKey: 'SessionHours', ParameterValue: String(config.sessionHours ?? DEFAULT_SESSION_HOURS) },
 	];
 }
@@ -111,11 +126,17 @@ export function buildCognitoAuthUpdateParameters(
  * Update parameters for any pool-stack update that sends the current
  * `COGNITO_AUTH_TEMPLATE`: the overrides plus `SessionHours` set explicitly,
  * so the template default never lengthens an existing site's sessions.
+ * Throws {@link MissingCallbackAssetError} unless the callback artifact is
+ * either in `overrides` or already on the deployed stack.
  */
 export function currentTemplateUpdateParameters(
 	overrides: Partial<Record<string, string>>,
 	deployedKeys: Set<string> | undefined,
 	sessionHours: number,
 ): StackParameter[] {
+	const staged = overrides.CallbackAssetsKey
+		? !!overrides.AssetsBucket || !!deployedKeys?.has('AssetsBucket')
+		: !('CallbackAssetsKey' in overrides) && !!deployedKeys?.has('CallbackAssetsKey');
+	if (!staged) throw new MissingCallbackAssetError();
 	return buildCognitoAuthUpdateParameters({ ...overrides, SessionHours: String(sessionHours) }, deployedKeys);
 }

@@ -4,8 +4,10 @@
 //   * Valid `cpn_id` session cookie (a raw Cognito id_token) -> verify it
 //     against the pool JWKS and pass the request through to the origin.
 //   * No / invalid cookie:
-//       - top-level navigation -> 302 to the Cognito Hosted UI
-//         (identity_provider=Google), redirect_uri host-relative.
+//       - top-level navigation -> 302 to `CFG.loginPath?return=<uri>` (the
+//         callback API's PKCE sign-in start) when the pool has that route,
+//         else straight to the Cognito Hosted UI (identity_provider=Google),
+//         redirect_uri host-relative.
 //       - data fetch (notes JSON, mappings, config) -> 401 with
 //         `x-cpn-auth: required`, which the SPA turns into a reload (and thus a
 //         navigation that gets the 302). A fetch() cannot follow a cross-origin
@@ -37,8 +39,9 @@
 // vars) ahead of lib-jwt-verify.js + this file. No inline size cap applies.
 //
 // `CFG` shape:
-//   { domain, clientId, region, userPoolId, publicReads }
-//   domain = full https Hosted UI origin; publicReads = true for public sites.
+//   { domain, clientId, region, userPoolId, publicReads, loginPath? }
+//   domain = full https Hosted UI origin; publicReads = true for public sites;
+//   loginPath = '/auth/login' on pools with the PKCE sign-in route.
 
 const JWKS_URI = 'https://cognito-idp.' + CFG.region + '.amazonaws.com/' + CFG.userPoolId + '/.well-known/jwks.json';
 const TOKEN_ISS = 'https://cognito-idp.' + CFG.region + '.amazonaws.com/' + CFG.userPoolId;
@@ -64,17 +67,10 @@ function jsonResponse(status, authValue, bodyObj) {
 }
 
 function loginRedirect(request) {
-	const host = request.headers.host[0].value;
-	const state = encodeURIComponent(request.uri + (request.querystring ? '?' + request.querystring : ''));
-	const redirectUri = encodeURIComponent('https://' + host + '/auth/callback');
-	const location =
-		CFG.domain + '/oauth2/authorize' +
-		'?client_id=' + encodeURIComponent(CFG.clientId) +
-		'&response_type=code' +
-		'&scope=' + encodeURIComponent('openid email profile') +
-		'&identity_provider=Google' +
-		'&redirect_uri=' + redirectUri +
-		'&state=' + state;
+	const back = encodeURIComponent(request.uri + (request.querystring ? '?' + request.querystring : ''));
+	const location = CFG.loginPath
+		? CFG.loginPath + '?return=' + back
+		: legacyHostedUiUrl(request, back);
 	return {
 		status: '302',
 		statusDescription: 'Found',
@@ -83,6 +79,23 @@ function loginRedirect(request) {
 			'cache-control': header('Cache-Control', 'no-store'),
 		},
 	};
+}
+
+// Direct Hosted UI redirect for pools without the PKCE route. The callback on
+// those pools exchanges the code as before; on an upgraded pool it re-routes a
+// sign-in started this way through /auth/login instead.
+function legacyHostedUiUrl(request, state) {
+	const host = request.headers.host[0].value;
+	const redirectUri = encodeURIComponent('https://' + host + '/auth/callback');
+	return (
+		CFG.domain + '/oauth2/authorize' +
+		'?client_id=' + encodeURIComponent(CFG.clientId) +
+		'&response_type=code' +
+		'&scope=' + encodeURIComponent('openid email profile') +
+		'&identity_provider=Google' +
+		'&redirect_uri=' + redirectUri +
+		'&state=' + state
+	);
 }
 
 // True for a top-level document navigation; false for a data/subresource fetch.

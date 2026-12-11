@@ -156,6 +156,16 @@ async function main() {
 		check(!!errPanel.querySelector('a.error-signin'), 'anon: not-found panel offers sign-in');
 	}
 
+	// --- Public site on a PKCE pool: Sign in goes through /auth/login ------------
+	{
+		const w = await boot({ ...PUBLIC_SITE, authLoginUrl: '/auth/login' }, [], 'anon');
+		await w.__loadNoteByParameter('u', 'PUB');
+		const signin = w.document.querySelector('.header-right .site-signin');
+		const href = String(signin?.getAttribute('href'));
+		check(href.startsWith('/auth/login?return=%2F'), `pkce: Sign in points at /auth/login with a return path (got ${href})`);
+		check(!href.includes('state='), 'pkce: no state= on the /auth/login link');
+	}
+
 	// --- Public site, signed-in member -------------------------------------------
 	{
 		const log: string[] = [];

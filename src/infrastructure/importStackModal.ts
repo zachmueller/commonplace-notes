@@ -494,6 +494,7 @@ export class ImportStackModal extends Modal {
 				accessGroupsBucket: o.accessGroupsBucket || undefined,
 				accessGroupsKey: o.accessGroupsKey || undefined,
 				edgePublicReads: edgePublicReads || undefined,
+				loginPath: o.loginPath || undefined,
 			};
 		}
 
