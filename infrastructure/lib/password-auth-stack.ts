@@ -12,9 +12,11 @@ import { addAssetEdgeFunction } from './edge-function';
  * produces an interchangeable read-gate ARN (cognito | password | byo).
  *
  * Packaging: the edge fn code is an **S3 asset** (see edge-function.ts). The
- * plugin bakes a `const CFG = { hash, realm }` line (only the sha256 hash of the
- * password, never the plaintext), zips it, and uploads it to the per-account
- * bootstrap bucket at a content-addressed key BEFORE deploying this stack.
+ * plugin bakes a `const CFG = { verifier, salt, iterations, sessionKey,
+ * sessionSeconds, realm }` line (a PBKDF2 verifier and the reader-session HMAC
+ * key, never the plaintext; see src/utils/passwordGate.ts), zips it, and
+ * uploads it to the per-account bootstrap bucket at a content-addressed key
+ * BEFORE deploying this stack.
  *
  * Logical IDs (EdgeFnRole / PasswordEdgeFn / PasswordEdgeFnVersion) are frozen:
  * existing deployments depend on them, and renaming would replace a replicated

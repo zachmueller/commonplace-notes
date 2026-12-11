@@ -1,3 +1,5 @@
+import type { PasswordGateVerifier } from '../utils/passwordGate';
+
 export type DeploymentStatus =
 	| 'none'
 	| 'cert-deploying'
@@ -36,7 +38,11 @@ export type ReadGateMode = 'none' | 'cognito' | 'password' | 'byo';
 export interface PasswordAuthState {
 	stackName: string;
 	edgeFunctionVersionArn: string;
-	/** sha256 hex of the shared password (low-sensitivity; lets redeploys skip re-entry). */
+	/** The deployed PBKDF2 verifier (not usable as a login; lets redeploys skip re-entry). */
+	passwordGate?: PasswordGateVerifier;
+	/** Reader session length in days the deployed edge fn issues. */
+	passwordSessionDays?: number;
+	/** Legacy: unsalted sha256 of the password from before the PBKDF2 gate. Dropped on upgrade. */
 	passwordHash?: string;
 }
 
@@ -211,9 +217,13 @@ export interface DeploymentConfig {
 	authLambdaEdgeArn?: string;
 	/** Read-gate mode (transient wizard selection). */
 	readGateMode?: ReadGateMode;
-	/** Plaintext password (transient; hashed before deploy, never persisted/transmitted). */
+	/** Plaintext password (transient; turned into a verifier before deploy, never persisted/transmitted). */
 	passwordValue?: string;
-	/** sha256 hex of the password, passed as the NoEcho PasswordHash param. */
+	/** The verifier to deploy (resolvePasswordGate fills it before the password stack deploys). */
+	passwordGate?: PasswordGateVerifier;
+	/** Reader session length in days for the password gate (1-90, default 30). */
+	passwordSessionDays?: number;
+	/** Legacy sha256 of the password from an older profile; converted to a verifier without re-entry. */
 	passwordHash?: string;
 	/** Built-in Cognito + Google auth toggles & inputs (transient; not all persisted). */
 	commentIdentityEnabled?: boolean;

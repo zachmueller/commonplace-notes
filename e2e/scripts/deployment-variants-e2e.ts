@@ -479,6 +479,10 @@ async function readPersistedState(ctx: TestContext): Promise<any> {
 			authLambdaEdgeArn: p?.infrastructureState?.authLambdaEdgeArn,
 			edgePublicReads: p?.infrastructureState?.cognitoAuth?.edgePublicReads,
 			publicSiteAccessGroups: p?.publicSiteAccessGroups,
+			readGatePasswordHash: p?.readGate?.passwordHash,
+			readGateVerifier: p?.readGate?.passwordGate?.verifier,
+			readGateIterations: p?.readGate?.passwordGate?.iterations,
+			readGateSessionDays: p?.readGate?.passwordSessionDays,
 		}));
 		return { mem: memPick, disk: diskPick };
 	});
@@ -879,6 +883,13 @@ async function testVariantMatrix(ctx: TestContext): Promise<void> {
 		}
 		if (c.expectEdgePublicReads !== undefined && !!d.edgePublicReads !== c.expectEdgePublicReads) {
 			ctx.fail(label, `Persisted edgePublicReads=${d.edgePublicReads}, expected ${c.expectEdgePublicReads}`);
+			return;
+		}
+		// A password site seeded with the old sha256 hash is converted to a
+		// PBKDF2 verifier on deploy, and the hash is dropped.
+		if (c.expectPassword && (!/^[0-9a-f]{64}$/.test(d.readGateVerifier || '') || d.readGateIterations !== 600000
+			|| d.readGatePasswordHash !== undefined || d.readGateSessionDays !== 30)) {
+			ctx.fail(label, `Password gate not converted: verifier=${d.readGateVerifier}, iterations=${d.readGateIterations}, hash=${d.readGatePasswordHash}, days=${d.readGateSessionDays}`);
 			return;
 		}
 		if (c.shape.publicSiteAccessGroups && d.publicSiteAccessGroups !== true) {

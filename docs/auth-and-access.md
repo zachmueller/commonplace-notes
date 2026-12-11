@@ -93,10 +93,40 @@ that long too. Shorter sessions mean more sign-ins.
 
 ## Password gating
 
-Choosing `password` reads prompts for a **site password**. It's hashed (sha256)
-before deploy — the plaintext never leaves the plugin. The hash is persisted (a
-low-sensitivity shared read password) so a later stack update doesn't force you to
-re-enter it; re-type the password only to change it.
+Choosing `password` reads prompts for a **site password** of at least 12
+characters. The plaintext never leaves the plugin.
+
+- **What's stored.** The plugin turns the password into a salted verifier using
+  PBKDF2-SHA256 with 600,000 iterations. It keeps the verifier so redeploys
+  don't need the password again. Neither the verifier nor anything else in your
+  settings can be used to sign in: each password guess still costs the full
+  600,000 iterations, whether the attacker guesses against the site or offline.
+- **Unlocking.** The reader's browser runs that slow hash, and the edge function
+  checks the result. A match gives the reader a signed, HttpOnly session cookie.
+  Page scripts can't read it, and nobody can forge or extend it.
+- **Session length.** **Reader session length (days)** in the wizard sets how
+  long an unlocked browser stays unlocked: 1–90 days, default 30.
+- **Signing everyone out.** Changing the password ends every reader's session.
+  Redeploying with the same password from the same device doesn't.
+- **The session key.** It comes from a secret kept in Obsidian's secret storage
+  on the device you deploy from, outside your vault. Deploying from a different
+  device creates a new key, so readers enter the password once more.
+
+### Upgrading a site from the old password hash
+
+Earlier versions stored an unsalted sha256 of the password, and that hash was
+itself the reader's cookie. Run **Settings → Infrastructure → Password gate →
+Upgrade**:
+
+- The stored hash is converted to the new verifier, so you don't need to
+  re-enter the password. It's then removed from your settings.
+- Readers enter the password once more.
+- Old function versions and old packages in the `cpn-bootstrap` bucket still
+  contain the old hash. To retire it completely, enter a new password while
+  upgrading.
+
+Sites imported from CloudFormation have no stored hash, so the upgrade asks for
+the password.
 
 ## Bring-your-own (BYO)
 

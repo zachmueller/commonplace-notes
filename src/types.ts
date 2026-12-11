@@ -1,6 +1,7 @@
 import { TFile } from 'obsidian';
 import { InfrastructureState, ReadGateMode } from './infrastructure/types';
 import type { AttachmentSettings } from './utils/attachments';
+import type { PasswordGateVerifier } from './utils/passwordGate';
 
 /** Comments panel view mode: the site-wide recency feed vs. the active note's thread. */
 export type CommentsPanelMode = 'recent' | 'active-note';
@@ -135,12 +136,21 @@ export interface OrphanedEdgeResource {
 }
 
 /**
- * Persisted read-gate intent, re-shown when the wizard reopens. The password
- * hash (sha256, never the plaintext) is stored so an update-stack redeploy can
- * run without re-entry; documented as low-sensitivity (a shared read password).
+ * Persisted read-gate intent, re-shown when the wizard reopens. For a password
+ * gate it holds the PBKDF2 verifier (never the plaintext, and not usable as a
+ * login), so a redeploy can run without re-entry.
  */
 export interface ReadGateProfile {
 	mode: ReadGateMode;
+	/** Password gate verifier (src/utils/passwordGate.ts). */
+	passwordGate?: PasswordGateVerifier;
+	/** Password gate reader session length in days (1-90; absent = 30). */
+	passwordSessionDays?: number;
+	/**
+	 * Legacy: the unsalted sha256 of the password that versions before the
+	 * PBKDF2 gate stored. Only read to build a verifier without re-entry, then
+	 * dropped.
+	 */
 	passwordHash?: string;
 }
 

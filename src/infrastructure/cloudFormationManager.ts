@@ -56,6 +56,13 @@ import {
 	MIN_NONCURRENT_VERSION_DAYS,
 } from './bucketLifecycle';
 import { Logger, errorMessage, errorCode } from '../utils/logging';
+import {
+	deriveSessionKey,
+	getOrCreateMasterSecret,
+	isPasswordGateVerifier,
+	passwordEdgeCfgLine,
+	type PasswordGateVerifier,
+} from '../utils/passwordGate';
 
 const POLL_INTERVAL_MS = 5000;
 
@@ -608,19 +615,27 @@ export class CloudFormationManager {
 	}
 
 	/**
-	 * Compose the password edge fn source (baking a `const CFG = { hash, realm }`
-	 * line ahead of the shipped body), zip it, and upload it to the bootstrap
-	 * bucket. Only the sha256 hash is baked in; the plaintext never leaves the plugin.
+	 * Compose the password edge fn source (baking a `const CFG = {...}` line
+	 * ahead of the shipped body), zip it, and upload it to the bootstrap bucket.
+	 * Baked in: the PBKDF2 verifier (public salt + iterations, and sha256 of the
+	 * browser-derived key) and the reader-session HMAC key, derived from this
+	 * device's SecretStorage secret and the verifier. Never the plaintext.
+	 * `secretCreated` is true when this device had no secret yet, so readers'
+	 * existing sessions stop working once the new version is live.
 	 */
 	async packagePasswordEdge(
 		profile: PublishingProfile,
 		bucketName: string,
-		passwordHash: string,
+		gate: PasswordGateVerifier | undefined,
+		sessionDays: number | undefined,
 		realm: string,
-	): Promise<{ bucket: string; key: string; codeSha256: string }> {
-		// JSON.stringify escapes the values safely into the CFG object literal.
-		const cfgLine = `const CFG = { hash: ${JSON.stringify(passwordHash)}, realm: ${JSON.stringify(realm)} };\n`;
-		return this.packageLambdaAsset(profile, bucketName, 'lambda/password-edge', cfgLine + PASSWORD_EDGE_BODY);
+	): Promise<{ bucket: string; key: string; codeSha256: string; secretCreated: boolean }> {
+		if (!isPasswordGateVerifier(gate)) throw new Error('No password verifier to deploy. Enter the site password.');
+		const { secret, created } = await getOrCreateMasterSecret(this.plugin.app.secretStorage, profile.id);
+		const sessionKey = await deriveSessionKey(secret, gate.verifier);
+		const cfgLine = passwordEdgeCfgLine(gate, sessionKey, sessionDays ?? 0, realm);
+		const asset = await this.packageLambdaAsset(profile, bucketName, 'lambda/password-edge', cfgLine + PASSWORD_EDGE_BODY);
+		return { ...asset, secretCreated: created };
 	}
 
 	/**
@@ -734,7 +749,7 @@ export class CloudFormationManager {
 
 		const bucketName = await this.ensureBootstrapStack(config, profile, onEvent);
 		const { bucket, key, codeSha256 } = await this.packagePasswordEdge(
-			profile, bucketName, config.passwordHash || '', config.variantName || 'Protected',
+			profile, bucketName, config.passwordGate, config.passwordSessionDays, config.variantName || 'Protected',
 		);
 
 		return this.createOrUpdateStack(client, stackName, {
@@ -766,7 +781,7 @@ export class CloudFormationManager {
 
 		const bucketName = await this.ensureBootstrapStack(config, profile, onEvent);
 		const { bucket, key, codeSha256 } = await this.packagePasswordEdge(
-			profile, bucketName, config.passwordHash || '', config.variantName || 'Protected',
+			profile, bucketName, config.passwordGate, config.passwordSessionDays, config.variantName || 'Protected',
 		);
 
 		await this.sendUpdateToleratingNoop(client, {

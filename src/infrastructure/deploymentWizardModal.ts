@@ -15,6 +15,16 @@ import { pushSiteAssetsToS3, createCloudFrontInvalidation, hasRestrictedObjects 
 import { edgeEnforcesGroups } from '../utils/access';
 import { Logger, errorMessage } from '../utils/logging';
 import { cognitoHostedUiDomain, googleOAuthUrls } from './cognitoUrls';
+import {
+	DEFAULT_PASSWORD_SESSION_DAYS,
+	MAX_PASSWORD_SESSION_DAYS,
+	MIN_PASSWORD_LENGTH,
+	MIN_PASSWORD_SESSION_DAYS,
+	hasMasterSecret,
+	isValidPasswordSessionDays,
+	passwordProblem,
+	resolvePasswordGate,
+} from '../utils/passwordGate';
 
 type WizardStep = 1 | 2 | 3 | 4 | 5 | 6;
 
@@ -24,14 +34,8 @@ function isDeploySuccess(status: string): boolean {
 	return status === 'CREATE_COMPLETE' || status === 'UPDATE_COMPLETE';
 }
 
-/** Lowercase hex sha256 via Web Crypto (available in Obsidian's Electron renderer). */
-export async function sha256Hex(input: string): Promise<string> {
-	const data = new TextEncoder().encode(input);
-	const digest = await crypto.subtle.digest('SHA-256', data);
-	return Array.from(new Uint8Array(digest))
-		.map((b) => b.toString(16).padStart(2, '0'))
-		.join('');
-}
+/** Lowercase hex sha256 via Web Crypto. Lives in utils/passwordGate; re-exported for existing imports. */
+export { sha256Hex } from '../utils/passwordGate';
 
 export class DeploymentWizardModal extends Modal {
 	private plugin: CommonplaceNotesPlugin;
@@ -86,6 +90,8 @@ export class DeploymentWizardModal extends Modal {
 				|| profile.infrastructureState?.readGateMode
 				|| (auth?.enabled ? 'cognito' : 'none'),
 			publicSiteAccessGroups: profile.publicSiteAccessGroups || false,
+			passwordGate: profile.readGate?.passwordGate,
+			passwordSessionDays: profile.readGate?.passwordSessionDays ?? DEFAULT_PASSWORD_SESSION_DAYS,
 			passwordHash: profile.readGate?.passwordHash,
 			commentIdentityEnabled: auth?.commentIdentity || false,
 			googleClientId: auth?.googleClientId || '',
@@ -302,13 +308,30 @@ export class DeploymentWizardModal extends Modal {
 		if (this.config.readGateMode === 'password') {
 			new Setting(container)
 				.setName('Site password')
-				.setDesc('Shared read password. Hashed (sha256) before deploy — the plaintext never leaves the plugin. Re-enter to change it.')
+				.setDesc(
+					`Shared read password, at least ${MIN_PASSWORD_LENGTH} characters. It's turned into a salted, slow-hash ` +
+					'verifier before deploy; the plaintext never leaves the plugin. Re-enter it to change it, which signs every reader out.'
+				)
 				.addText(text => {
 					text.inputEl.type = 'password';
 					text
 						.setValue(this.config.passwordValue || '')
-						.setPlaceholder(this.config.passwordHash ? '•••••••• (unchanged)' : 'choose a password')
+						.setPlaceholder(this.config.passwordGate || this.config.passwordHash ? '•••••••• (unchanged)' : 'choose a password')
 						.onChange(v => { this.config.passwordValue = v; });
+				});
+			new Setting(container)
+				.setName('Reader session length (days)')
+				.setDesc(
+					`How long an unlocked browser stays unlocked, ${MIN_PASSWORD_SESSION_DAYS}–${MAX_PASSWORD_SESSION_DAYS} days. ` +
+					'Changing the password ends every session sooner.'
+				)
+				.addText(text => {
+					text.inputEl.type = 'number';
+					text.inputEl.min = String(MIN_PASSWORD_SESSION_DAYS);
+					text.inputEl.max = String(MAX_PASSWORD_SESSION_DAYS);
+					text
+						.setValue(String(this.config.passwordSessionDays ?? DEFAULT_PASSWORD_SESSION_DAYS))
+						.onChange(v => { this.config.passwordSessionDays = Number(v); });
 				});
 		}
 
@@ -522,9 +545,19 @@ export class DeploymentWizardModal extends Modal {
 		}
 
 		if (this.config.readGateMode === 'password') {
-			// Need a password unless one was already deployed (hash persisted) and left unchanged.
-			if (!this.config.passwordValue && !this.config.passwordHash) {
+			// Need a password unless one was already deployed (verifier, or an
+			// older version's hash, persisted) and left unchanged.
+			if (!this.config.passwordValue && !this.config.passwordGate && !this.config.passwordHash) {
 				new Notice('Enter a site password, or choose a different read-access mode.');
+				return;
+			}
+			const problem = this.config.passwordValue ? passwordProblem(this.config.passwordValue) : null;
+			if (problem) {
+				new Notice(problem);
+				return;
+			}
+			if (!isValidPasswordSessionDays(this.config.passwordSessionDays)) {
+				new Notice(`Reader session length must be a whole number of days from ${MIN_PASSWORD_SESSION_DAYS} to ${MAX_PASSWORD_SESSION_DAYS}.`);
 				return;
 			}
 		}
@@ -1089,13 +1122,21 @@ export class DeploymentWizardModal extends Modal {
 			// 1) Password read-gate sub-stack (independent of the pool).
 			if (this.config.readGateMode === 'password') {
 				container.createEl('p', {
-					text: 'Deploying the password (Basic Auth) viewer-request function in us-east-1...',
+					text: 'Deploying the password viewer-request function in us-east-1...',
 					cls: 'cpn-wizard-description',
 				});
-				// Hash the plaintext now (never stored/transmitted in the clear). Reuse
-				// the existing hash on redeploy when the field was left blank.
-				if (this.config.passwordValue) {
-					this.config.passwordHash = await sha256Hex(this.config.passwordValue);
+				// Turn a typed password into a verifier now (the plaintext is never
+				// stored or sent). A blank field reuses the deployed verifier, or
+				// converts an older version's hash without re-entry.
+				const hadSecret = await hasMasterSecret(this.plugin.app.secretStorage, this.activeProfile.id);
+				const { gate, source } = await resolvePasswordGate(this.config);
+				this.config.passwordGate = gate;
+				this.config.passwordHash = undefined;
+				this.config.passwordValue = undefined;
+				if (source === 'legacy') {
+					new Notice('Upgraded the site password to a salted, slow-hash verifier. Readers enter the password once more. Consider changing it to retire the old hash.');
+				} else if (!hadSecret && this.profile.readGate?.passwordGate && source === 'existing') {
+					new Notice('This device has no session key for this site yet, so readers will enter the password once more.');
 				}
 				const pwStack = await this.cfManager.deployPasswordAuthStack(
 					this.config as DeploymentConfig,
@@ -1689,9 +1730,12 @@ export class DeploymentWizardModal extends Modal {
 			bucketLifecycleDays: this.bucketLifecycleDays ?? profile.infrastructureState?.bucketLifecycleDays,
 		};
 
-		// Persist read-gate intent (mode + low-sensitivity hash for redeploys).
+		// Persist read-gate intent (mode, plus the password verifier and session
+		// length so a redeploy needs no re-entry; the legacy hash is dropped).
 		profile.readGate = (this.config.readGateMode && this.config.readGateMode !== 'none')
-			? { mode: this.config.readGateMode, passwordHash: this.config.passwordHash }
+			? this.config.readGateMode === 'password'
+				? { mode: 'password', passwordGate: this.config.passwordGate, passwordSessionDays: this.config.passwordSessionDays }
+				: { mode: this.config.readGateMode }
 			: undefined;
 
 		profile.publicSiteAccessGroups = this.publicAccessGroupsWanted() || undefined;
@@ -1771,7 +1815,8 @@ export class DeploymentWizardModal extends Modal {
 		return {
 			stackName: this.passwordStackName,
 			edgeFunctionVersionArn: this.passwordEdgeArn,
-			passwordHash: this.config.passwordHash,
+			passwordGate: this.config.passwordGate,
+			passwordSessionDays: this.config.passwordSessionDays,
 		};
 	}
 
